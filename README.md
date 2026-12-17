@@ -84,12 +84,25 @@ Pogreške se vraćaju kao `application/problem+json` (ProblemDetail):
 ./gradlew test            # Windows: gradlew.bat test
 ```
 
-Testovi ne trebaju bazu:
+**Docker mora biti pokrenut** (integracijski test pokreće PostgreSQL u kontejneru).
+Baza i vremenski servis iz `compose.yaml` ne trebaju biti pokrenuti.
+
+Testovi bez Dockera:
 
 - `FormulasTest` – formule F1–F8 na primjeru iz tablice 7.2
 - `TripPlannerTest` – planer na `src/test/resources/test-graph.json`, svih 5 primjera iz tablice 7.3
 - `VehicleControllerTest`, `StationControllerTest`, `TripControllerTest` – `@WebMvcTest`
   s `@MockitoBean`, uspješni i neuspješni scenariji (201, 400, 404, 422)
+- `WeatherClientTest` – klijent vremenskog servisa protiv WireMocka: normalan odgovor (4,2 °C i
+  provjera parametara `lat`, `lon`, `time`), 503, sporiji odgovor od 2 s i odgovor bez temperature
+  (zamjenska temperatura 5 °C)
+
+Test s Dockerom:
+
+- `EvPlannerIntegrationTest` – `@SpringBootTest` s PostgreSQL 17 u kontejneru (Testcontainers,
+  `@ServiceConnection`) i WireMockom umjesto vremenskog servisa (`@DynamicPropertySource`).
+  Provjerava da Flyway uveze 654 punionice i 58.418 veza, te POST vozila → POST putovanja
+  S0001 → S0177 (201) → GET putovanja vraća isto putovanje sa zaustavljanjima iz baze.
 
 ## Struktura
 
