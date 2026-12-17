@@ -39,10 +39,29 @@ Aplikacija radi na <http://localhost:8080>.
 
 - **Swagger UI:** <http://localhost:8080/swagger-ui.html>
 - OpenAPI opis: <http://localhost:8080/v3/api-docs>
-- Zdravlje: <http://localhost:8080/actuator/health> (`UP`, a `DOWN` kada je baza zaustavljena)
+- Zdravlje: <http://localhost:8080/actuator/health> i <http://localhost:8080/actuator/health/readiness> (vidi [Provjere zdravlja](#provjere-zdravlja))
 
 Primjeri svih poziva, uključujući pogreške, su u [`http/ev-planner.http`](http/ev-planner.http)
 (IntelliJ HTTP klijent ili VS Code REST Client).
+
+## Provjere zdravlja
+
+| Endpoint | Što sadrži | Za koga |
+|---|---|---|
+| `/actuator/health` | sve provjere: `db`, `weather`, `diskSpace`, `readinessState`… | ljudi i nadzor |
+| `/actuator/health/readiness` | samo `readinessState` i `db` | Compose healthcheck (kasnije HAProxy) |
+
+Vremenski servis namjerno **nije** u readiness grupi
+(`management.endpoint.health.group.readiness.include=readinessState,db`).
+Kada ne radi, aplikacija i dalje planira putovanja sa zamjenskom temperaturom
+(`weather.fallback-temperature-c`, 5 °C), pa je spremna primati zahtjeve.
+Bez baze ne može raditi ništa, pa je baza u grupi i njezin ispad aplikaciju čini nespremnom.
+
+| Stanje | `/actuator/health` | `/actuator/health/readiness` |
+|---|---|---|
+| sve radi | `UP` (200) | `UP` (200) |
+| `docker compose stop weather` | `DOWN` (503), `weather: DOWN` | `UP` (200) |
+| `docker compose stop db` | `DOWN` (503), `db: DOWN` | `DOWN` (503) |
 
 ## API
 
