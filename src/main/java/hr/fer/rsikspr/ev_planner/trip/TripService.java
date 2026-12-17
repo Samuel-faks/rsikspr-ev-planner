@@ -17,26 +17,27 @@ import hr.fer.rsikspr.ev_planner.station.StationLinkRepository;
 import hr.fer.rsikspr.ev_planner.station.StationRepository;
 import hr.fer.rsikspr.ev_planner.vehicle.Vehicle;
 import hr.fer.rsikspr.ev_planner.vehicle.VehicleService;
+import hr.fer.rsikspr.ev_planner.weather.WeatherClient;
 
 /** Chapter 7.4: check the request, load the graph from the database, run the planner, save the result. */
 @Service
 public class TripService {
 
-    /** Lab 1 always uses 15 °C; lab 2 will get it from the weather service. */
-    static final double TEMPERATURE_C = 15;
-
     private final TripRepository tripRepository;
     private final VehicleService vehicleService;
     private final StationRepository stationRepository;
     private final StationLinkRepository stationLinkRepository;
+    private final WeatherClient weatherClient;
     private final TripPlanner planner = new TripPlanner();
 
     public TripService(TripRepository tripRepository, VehicleService vehicleService,
-            StationRepository stationRepository, StationLinkRepository stationLinkRepository) {
+            StationRepository stationRepository, StationLinkRepository stationLinkRepository,
+            WeatherClient weatherClient) {
         this.tripRepository = tripRepository;
         this.vehicleService = vehicleService;
         this.stationRepository = stationRepository;
         this.stationLinkRepository = stationLinkRepository;
+        this.weatherClient = weatherClient;
     }
 
     @Transactional
@@ -51,8 +52,12 @@ public class TripService {
 
         // 1. vehicle and both stations must exist (404)
         Vehicle vehicle = vehicleService.findEntity(request.vehicleId());
-        requireStation(request.fromStationId());
+        Station from = requireStation(request.fromStationId());
         requireStation(request.toStationId());
+
+        // temperature at the start station at departure time (fallback is handled inside the client)
+        double temperatureC = weatherClient.temperatureC(from.getLat(), from.getLon(),
+                request.departureTime().toInstant());
 
         // 2. the whole graph from the database, converted to the planner's own records
         List<Station> stations = stationRepository.findAll();
@@ -68,7 +73,7 @@ public class TripService {
         var car = new TripPlanner.Car(vehicle.getBatteryKwh(), vehicle.getConsumptionKwhPer100km(),
                 vehicle.getMaxChargePowerKw());
         var planRequest = new TripPlanner.Request(request.fromStationId(), request.toStationId(),
-                request.startSocPercent(), request.minSocPercent(), TEMPERATURE_C);
+                request.startSocPercent(), request.minSocPercent(), temperatureC);
         Plan plan = planner.plan(nodes, links, car, planRequest)
                 .orElseThrow(() -> new UnreachableException("Odredište " + request.toStationId()
                         + " nije dostižno iz " + request.fromStationId()
@@ -77,7 +82,7 @@ public class TripService {
         // 6. save unrounded values; the stops are saved together with the trip (cascade)
         Trip trip = new Trip(vehicle.getId(), request.fromStationId(), request.toStationId(),
                 request.departureTime().toInstant(), request.startSocPercent(), request.minSocPercent(),
-                TEMPERATURE_C, plan.totalDistanceKm(), plan.drivingMinutes(), plan.chargingMinutes(),
+                temperatureC, plan.totalDistanceKm(), plan.drivingMinutes(), plan.chargingMinutes(),
                 plan.totalMinutes(), plan.energyKwh(), plan.arrivalSocPercent());
         for (TripPlanner.Stop s : plan.stops()) {
             trip.addStop(new TripStop(s.order(), s.stationId(), s.arrivalSocPercent(), s.departureSocPercent(),
@@ -98,9 +103,8 @@ public class TripService {
         return TripResponse.from(trip, names::get);
     }
 
-    private void requireStation(String id) {
-        if (!stationRepository.existsById(id)) {
-            throw new NotFoundException("Punionica " + id + " ne postoji.");
-        }
+    private Station requireStation(String id) {
+        return stationRepository.findById(id)
+                .orElseThrow(() -> new NotFoundException("Punionica " + id + " ne postoji."));
     }
 }
