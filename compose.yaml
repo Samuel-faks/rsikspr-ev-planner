@@ -28,6 +28,7 @@ services:
     environment:
       DELAY_MS: 50
       JITTER_MS: 50
+      ERROR_RATE: 0.0
     ports:
       - "8090:8090"
   app:
