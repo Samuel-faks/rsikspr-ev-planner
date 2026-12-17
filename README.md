@@ -1,41 +1,108 @@
 # rsikspr-ev-planner
 
-Planer putovanja električnim vozilom (RSIKSPR, 1. laboratorijska vježba).
-Spring Boot 4, Java 25, PostgreSQL 17 (Docker), Flyway, JGraphT.
+Planer putovanja električnim vozilom (RSIKSPR, 1. i 2. laboratorijska vježba).
+Spring Boot 4, Java 25, PostgreSQL 17, Flyway, JGraphT, Docker Compose.
 
 Aplikacija za zadano vozilo, polaznu i odredišnu punionicu i stanje baterije izračuna najbržu
 rutu s punjenjima (Dijkstra na grafu punionica, formule F1–F8) i spremi je u bazu.
+Temperaturu na polaznoj punionici u vrijeme polaska dohvaća iz vremenskog servisa.
 
 ## Preduvjeti
 
-- JDK 25 (Gradle toolchain ga koristi; `JAVA_HOME` mora pokazivati na JDK 25)
-- Docker (Docker Desktop na Windowsima)
+- Docker (Docker Desktop na Windowsima) – dovoljan za pokretanje cijelog sustava
+- JDK 25 – samo za lokalni razvoj i testove (`JAVA_HOME` mora pokazivati na JDK 25)
 
-## Baza
+## Pokretanje cijelog sustava (Docker)
 
-Baza se pokreće iz korijena projekta (gdje je `compose.yaml`):
+Iz korijena projekta (gdje je `compose.yaml`):
 
 ```bash
-docker compose up -d      # pokreni (prvi put stvara bazu)
-docker compose stop       # zaustavi (podaci ostaju)
-docker compose down -v    # obriši bazu zajedno s podacima
+docker compose up -d --build   # izgradi slike (ako su se promijenile) i pokreni sve servise
+docker compose ps              # stanje servisa: sva tri moraju biti (healthy)
+docker compose logs -f app     # zapisi aplikacije (Ctrl+C za izlaz)
+docker compose down            # zaustavi i obriši kontejnere (podaci ostaju u volumenu)
+docker compose down -v         # obriši i volumen: prazna baza pri sljedećem pokretanju
 ```
 
-PostgreSQL sluša na **`localhost:15432`** (ne 5432, jer na računalu već radi lokalni
-PostgreSQL). Baza, korisnik i lozinka su `evplanner`.
+Prvo pokretanje traje nekoliko minuta (preuzimanje slika i ovisnosti, izgradnja JAR-a).
+Aplikacija se pokreće tek kada su baza i vremenski servis zdravi
+(`depends_on` s `condition: service_healthy`), a sama je zdrava kada
+`/actuator/health/readiness` vrati 200. Zatim radi na <http://localhost:8080>.
+
+| Servis | Slika | Port na računalu | Napomena |
+|---|---|---|---|
+| `db` | `postgres:17` | `15432` | volumen `db-data`; baza, korisnik i lozinka su `evplanner` |
+| `weather` | `build: ./weather-mock` | `8090` | lažni vremenski servis, `DELAY_MS: 50`, `JITTER_MS: 50`, `ERROR_RATE: 0.0` |
+| `app` | `build: .` | `8080` | ova aplikacija |
+
+Unutar Docker mreže servisi se spajaju preko imena servisa, a ne `localhost`
+(u kontejneru je `localhost` sam kontejner). Adrese se aplikaciji zadaju varijablama okoline
+u `compose.yaml`, a Spring Boot ih sam preslikava na postavke:
+
+| Varijabla okoline | Postavka | Vrijednost u Dockeru | Vrijednost za lokalni razvoj (`application.properties`) |
+|---|---|---|---|
+| `SPRING_DATASOURCE_URL` | `spring.datasource.url` | `jdbc:postgresql://db:5432/evplanner` | `jdbc:postgresql://localhost:15432/evplanner` |
+| `SPRING_DATASOURCE_USERNAME`, `..._PASSWORD` | `spring.datasource.username`, `.password` | `evplanner` | `evplanner` |
+| `WEATHER_BASE_URL` | `weather.base-url` | `http://weather:8090` | `http://localhost:8090` |
+
+PostgreSQL je na računalu mapiran na **`15432`** (ne 5432) jer na računalu već radi lokalni
+PostgreSQL. Unutar Docker mreže baza i dalje sluša na `db:5432`.
+
+### Slika aplikacije
+
+`Dockerfile` ima dvije faze:
+
+1. **build** (`eclipse-temurin:25-jdk`, `--platform=$BUILDPLATFORM`) – kopira Gradle wrapper,
+   `build.gradle` i `settings.gradle`, u zasebnom koraku preuzme ovisnosti
+   (`./gradlew dependencies`), pa tek onda kopira `src/` i izgradi JAR (`bootJar -x test`).
+   Promjena koda zato ne poništava sloj s ovisnostima (u izgradnji je `CACHED`).
+2. **runtime** (`eclipse-temurin:25-jre`) – samo JAR iz prve faze, bez naredbi `RUN`;
+   aplikacija radi kao korisnik `nobody`, a ne kao root (`docker compose exec app id`).
+
+```bash
+docker build -t ev-planner .
+docker image ls ev-planner
+```
+
+**Veličina slike: 598 MB** (`docker image ls`, stupac DISK USAGE; komprimirano 176 MB,
+stupac CONTENT SIZE).
+
+## Lokalni razvoj
+
+Za razvoj se u Dockeru pokreću samo baza i vremenski servis, a aplikacija iz IDE-a:
+
+```bash
+docker compose stop app            # ako radi aplikacija iz Dockera (oslobodi port 8080)
+docker compose up -d db weather    # samo baza i vremenski servis
+./gradlew bootRun                  # Windows: gradlew.bat bootRun (ili EvPlannerApplication u IDE-u)
+```
+
+Aplikacija tada koristi vrijednosti iz `application.properties` (`localhost:15432` i
+`localhost:8090`). Aplikacija radi na <http://localhost:8080>.
 
 Shemu stvara Flyway pri pokretanju aplikacije:
 
-- `V1__graph.sql` – punionice (`station`, 654) i veze (`station_link`), zadano
+- `V1__graph.sql` – punionice (`station`, 654) i veze (`station_link`, 58.418), zadano
 - `V2__init.sql` – vozila (`vehicle`), putovanja (`trip`) i zaustavljanja (`trip_stop`)
 
-## Aplikacija
+## Vremenski servis
 
-```bash
-./gradlew bootRun         # Windows: gradlew.bat bootRun
-```
+Pri izračunu putovanja aplikacija poziva
+`GET {weather.base-url}/v1/temperature?lat=&lon=&time=` za polaznu punionicu i vrijeme polaska
+(`WeatherClient`, `RestClient` s ograničenjima: spajanje 1 s, čitanje 2 s). Dobivena temperatura
+određuje faktor F1 za cijeli put i vraća se u odgovoru (`temperatureC`).
 
-Aplikacija radi na <http://localhost:8080>.
+Ako servis ne odgovori (5xx, istek vremena, ne može se spojiti), klijent u log zapiše
+upozorenje (WARN) s razlogom i vrati **zamjensku temperaturu** `weather.fallback-temperature-c`
+(zadano 5 °C). Korisnik i dalje dobiva 201.
+
+Ručna provjera: u `compose.yaml` servisu `weather` postavite `ERROR_RATE: 1.0`,
+pokrenite `docker compose up -d weather` i isplanirajte put (`temperatureC` je 5.0).
+Nakon provjere vratite `ERROR_RATE: 0.0`.
+
+## Adrese
+
+Isto za Docker i za lokalni razvoj:
 
 - **Swagger UI:** <http://localhost:8080/swagger-ui.html>
 - OpenAPI opis: <http://localhost:8080/v3/api-docs>
@@ -112,5 +179,10 @@ src/main/java/hr/fer/rsikspr/ev_planner/
 ├── planner/   Formulas i TripPlanner – izračun rute, bez Springa i baze
 ├── station/   punionice i veze (samo čitanje)
 ├── trip/      putovanja i zaustavljanja
-└── vehicle/   vozila
+├── vehicle/   vozila
+└── weather/   klijent vremenskog servisa (WeatherClient) i provjera zdravlja (WeatherHealthIndicator)
+
+weather-mock/  lažni vremenski servis (Dockerfile i kod), gradi ga compose.yaml
+Dockerfile     slika aplikacije u dvije faze
+compose.yaml   db, weather i app
 ```
